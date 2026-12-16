@@ -8,10 +8,12 @@ mod ui;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
+use pkee_core::edit::Changes;
 use pkee_core::fido::{self, Authenticator, HidAuthenticator};
 use pkee_core::keyfile::KeyFile;
 use pkee_core::slot::{self, Slot, Slots};
-use std::io::{IsTerminal as _, Read as _, Write as _};
+use std::io::{BufRead as _, IsTerminal as _, Read as _, Write as _};
+use zeroize::Zeroizing;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -40,6 +42,26 @@ enum Cmd {
         /// Print to stdout instead of copying.
         #[arg(long)]
         print: bool,
+    },
+    /// Change fields of the best match for QUERY and save the database. Shows the entry and
+    /// the changes and asks first (unless --yes). The previous version stays in the entry's
+    /// history, and the previous file as `<db>.pkee-bak`.
+    Set {
+        query: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        username: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        notes: Option<String>,
+        /// Read the new password from stdin (one line), never from the command line.
+        #[arg(long)]
+        password_stdin: bool,
+        /// Don't ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Show whether the agent is unlocked.
     Status,
@@ -115,6 +137,18 @@ fn main() -> Result<()> {
     match cli.cmd.unwrap_or(Cmd::Ui) {
         Cmd::Ui => ui::run(db),
         Cmd::Get { query, field, print } => get(&db, &query, field, print),
+        Cmd::Set { query, title, username, url, notes, password_stdin, yes } => {
+            let password = if password_stdin {
+                let mut line = Zeroizing::new(String::new());
+                std::io::stdin().read_line(&mut line)?;
+                let trimmed = line.trim_end_matches(['\n', '\r']);
+                Some(Zeroizing::new(trimmed.to_owned()))
+            } else {
+                None
+            };
+            let changes = Changes { title, username, url, notes, password };
+            set(&db, &query, changes, yes)
+        }
         Cmd::Status => {
             let client = Client::connect_or_spawn(&db)?;
             match client.call(&Request::Status)? {
@@ -201,6 +235,62 @@ fn get(db: &Path, query: &str, field: Field, print: bool) -> Result<()> {
         eprintln!("copied {} of {:?}; clears in {clear_after_secs}s", field.name(), e.title);
     }
     Ok(())
+}
+
+/// `pkee set`: the same ranking as `get`, then show, confirm and send the edit to the agent.
+fn set(db: &Path, query: &str, changes: Changes, yes: bool) -> Result<()> {
+    if changes.is_empty() {
+        bail!("nothing to change: pass --title, --username, --url, --notes or --password-stdin");
+    }
+    let client = Client::connect_or_spawn(db)?;
+    if let Response::Status { unlocked: false } = client.call(&Request::Status)? {
+        eprintln!("unlocking: approve and touch the sensor…");
+        client.call(&Request::Unlock)?;
+    }
+    let Response::Entries { entries, frecency } = client.call(&Request::Entries)? else {
+        bail!("unexpected reply from agent");
+    };
+    let ranked = Searcher::default().rank(&entries, query, |i| frecency[i]);
+    let Some(&best) = ranked.first() else { bail!("no entry matches {query:?}") };
+    let e = &entries[best];
+    let place = if e.path.is_empty() { e.title.clone() } else { format!("{}/{}", e.path, e.title) };
+    eprintln!("entry: {place}");
+    let show = |name: &str, old: &str, new: &Option<String>| {
+        if let Some(new) = new {
+            eprintln!("  {name}: {old:?} -> {new:?}");
+        }
+    };
+    show("title", &e.title, &changes.title);
+    show("username", &e.username, &changes.username);
+    show("url", &e.url, &changes.url);
+    if changes.notes.is_some() {
+        eprintln!("  notes: replaced");
+    }
+    if changes.password.is_some() {
+        eprintln!("  password: replaced");
+    }
+    if !yes {
+        let mut tty = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .context("no terminal to confirm on; pass --yes")?;
+        write!(tty, "save? [y/N] ")?;
+        let mut answer = String::new();
+        std::io::BufReader::new(tty).read_line(&mut answer)?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            bail!("not saved");
+        }
+    }
+    match client.call(&Request::Set { uuid: e.uuid.clone(), changes })? {
+        Response::Saved => {
+            eprintln!("saved (previous version in the entry's history; previous file: {})",
+                      pkee_core::edit::backup_path(db).display());
+            Ok(())
+        }
+        Response::Error(err) => bail!("{err}"),
+        _ => bail!("unexpected reply from agent"),
+    }
 }
 
 fn init(db: &Path, slots: &Slots, keyfile_out: &Path, enrol: &Enrol) -> Result<()> {

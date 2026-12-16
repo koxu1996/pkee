@@ -14,13 +14,11 @@ ctap-hid-fido2.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 hkdf.workspace = true
-keepass.workspace = true
+# save_kdbx4: `pkee set` writes the database back (edit.rs).
+keepass = { workspace = true, features = ["save_kdbx4"] }
 nucleo-matcher.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 zeroize.workspace = true
 
-[dev-dependencies]
-# Tests build throwaway databases.
-keepass = { workspace = true, features = ["save_kdbx4"] }

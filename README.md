@@ -63,6 +63,11 @@ devices: `pkee keyfile | ssh other pkee slot add --keyfile -`.
 From scripts: `pkee get <query> [--field password|username|totp|url|notes] [--print]`,
 `pkee status`, `pkee lock`, `pkee slot list|add|rm`.
 
+Editing: `pkee set <query> [--title …] [--username …] [--url …] [--notes …] [--password-stdin] [-y]`
+shows the best match and the changes, asks, and saves. The agent does it (no second
+fingerprint); the old version stays in the entry's history and the old file as
+`<db>.pkee-bak`. It refuses a database that keepass-rs can't write back unchanged.
+
 ## Nix
 
 ```nix

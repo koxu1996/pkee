@@ -2,6 +2,7 @@
 //! connection, over `$XDG_RUNTIME_DIR/pkee/agent-<db id>.sock`.
 
 use anyhow::{Context, Result, bail};
+use pkee_core::edit::Changes;
 use pkee_core::entries::EntryMeta;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -23,6 +24,8 @@ pub enum Request {
     Reveal { uuid: String, field: Field },
     /// What the details view shows beyond the listing: the notes.
     Details { uuid: String },
+    /// Change fields of an entry and write the database back (`pkee set`).
+    Set { uuid: String, changes: Changes },
     Lock,
 }
 
@@ -57,6 +60,8 @@ pub enum Response {
     Copied { clear_after_secs: u64 },
     Value(String),
     Details { notes: String },
+    /// The entry was changed and the database saved.
+    Saved,
     Locked,
     Error(String),
 }

@@ -128,6 +128,10 @@ impl Agent {
                 let e = u.db.entry(id).ok_or_else(|| anyhow!("no entry {uuid}"))?;
                 Response::Details { notes: e.get("Notes").unwrap_or_default().to_owned() }
             }
+            Request::Set { uuid, changes } => {
+                self.set(&uuid, &changes)?;
+                Response::Saved
+            }
             Request::Reveal { uuid, field } => {
                 let value = self.value(&uuid, field)?;
                 self.record_use(&uuid);
@@ -182,6 +186,26 @@ impl Agent {
             Some(t) if !t.is_empty() => Ok(Zeroizing::new(t.to_owned())),
             _ => bail!("{} has no {}", e.get_title().unwrap_or("entry"), field.name()),
         }
+    }
+
+    /// Change one entry and save: the edit goes onto the database as it is on disk now
+    /// (reloaded first if it changed), and the saved result becomes the agent's copy.
+    fn set(&mut self, uuid: &str, changes: &pkee_core::edit::Changes) -> Result<()> {
+        if changes.is_empty() {
+            bail!("nothing to change");
+        }
+        self.open()?;
+        let u = self.unlocked.as_mut().expect("opened above");
+        let id = *u.ids.get(uuid).ok_or_else(|| anyhow!("no entry {uuid}"))?;
+        let original = std::fs::read(&self.db_path).with_context(|| format!("reading {}", self.db_path.display()))?;
+        let mut edited = pkee_core::db::open_bytes(&original, &u.key)?;
+        pkee_core::edit::apply(&mut edited, id, changes)?;
+        pkee_core::edit::save(&self.db_path, &original, &edited, &u.key)?;
+        let saved = load(&self.db_path, u.key.clone())?;
+        let (since, last_used) = (u.since, u.last_used);
+        *u = Unlocked { since, last_used, ..saved };
+        eprintln!("pkee agent: saved {} (edited {uuid})", self.db_path.display());
+        Ok(())
     }
 
     fn record_use(&mut self, uuid: &str) {
